@@ -1,0 +1,16 @@
+node_modules
+dist
+*.js
+*.js.map
+*.json.map
+coverage
+.DS_Store
+.env
+.env.local
+*.log
+npm-debug.log*
+.vscode
+.idea
+main.js
+main.js.map
+.obsidian/plugins/obsidian-midi-song-select/

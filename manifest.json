@@ -1,0 +1,13 @@
+{
+	"id": "obsidian-midi-song-select",
+	"name": "MIDI Song Select",
+	"version": "1.0.0",
+	"minAppVersion": "0.15.0",
+	"description": "Select song based on incoming MIDI sysex messages",
+	"author": "Matt Bowers",
+	"authorUrl": "https://github.com/mattbowers",
+	"fundingUrl": {
+		"GitHub Sponsors": "https://github.com/sponsors/mattbowers"
+	},
+	"isDesktopOnly": false
+}
