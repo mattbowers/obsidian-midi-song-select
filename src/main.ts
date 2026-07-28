@@ -3,13 +3,11 @@ import { App, Plugin, PluginSettingTab, Setting } from 'obsidian';
 interface MidiSongSelectSettings {
 	enabled: boolean;
 	midiDeviceId: string;
-	songMappings: Record<number, string>; // Maps program number to note file path
 }
 
 const DEFAULT_SETTINGS: MidiSongSelectSettings = {
 	enabled: false,
-	midiDeviceId: '',
-	songMappings: {}
+	midiDeviceId: ''
 };
 
 export default class MidiSongSelectPlugin extends Plugin {
@@ -51,7 +49,7 @@ export default class MidiSongSelectPlugin extends Plugin {
 				return;
 			}
 
-			this.midiAccess = await navigator.requestMIDIAccess();
+			this.midiAccess = await navigator.requestMIDIAccess({sysex: true});
 			const inputs: MIDIInput[] = [];
 			
 			// MIDIInputMap is iterable
@@ -99,13 +97,7 @@ export default class MidiSongSelectPlugin extends Plugin {
 	}
 
 	private handleMidiMessage(message: MIDIMessageEvent) {
-		const [status, data1] = message.data;
-
-		// Program Change (0xC0 - 0xCF)
-		if ((status & 0xF0) === 0xC0) {
-			const program = data1;
-			this.handleProgramChange(program);
-		}
+		const [status] = message.data;
 
 		// System Exclusive (0xF0)
 		if (status === 0xF0) {
@@ -113,41 +105,43 @@ export default class MidiSongSelectPlugin extends Plugin {
 		}
 	}
 
-	private handleProgramChange(program: number) {
-		const filePath = this.settings.songMappings[program];
-		if (filePath) {
-			this.openNote(filePath);
-		}
-	}
-
 	private handleSysEx(data: Uint8Array) {
 		// Parse MIDI sysex for song selection
-		// Common format: F0 <manufacturer> <message type> <song number> F7
-		// Example: F0 43 12 <program> F7 (Yamaha format)
+		// Format: F0 <song title> F7
+		// Where song title is a variable-length string encoded in the data
 		
-		if (data.length < 4) {
+		if (data.length < 3) {
 			return;
 		}
 
-		// Check for Yamaha sysex (43) with program data
-		if (data[0] === 0xF0 && data[1] === 0x43 && data[data.length - 1] === 0xF7) {
-			// Extract program number (typically at data[3])
-			const program = data[3];
-			this.handleProgramChange(program);
+		// Check for sysex start (F0) and end (F7)
+		if (data[0] === 0xF0 && data[data.length - 1] === 0xF7) {
+			// Extract song title from bytes between F0 and F7
+			// Convert bytes to string, skipping the F0 and F7 markers
+			const titleBytes = data.slice(1, data.length - 1);
+			const songTitle = String.fromCharCode(...Array.from(titleBytes));
+			
+			// Find and open the song file by title
+			this.openSongByTitle(songTitle);
 		}
 	}
 
-	private async openNote(filePath: string) {
+	private async openSongByTitle(songTitle: string) {
 		try {
-			const file = this.app.vault.getAbstractFileByPath(filePath);
-			if (file) {
-				await this.app.workspace.getLeaf().openFile(file as any);
-				console.log(`Opened: ${filePath}`);
-			} else {
-				console.warn(`File not found: ${filePath}`);
+			// Search through vault files for a matching song title
+			const files = this.app.vault.getRoot().children || [];
+			
+			for (const file of files) {
+				if (file.name.toLowerCase().includes(songTitle.toLowerCase())) {
+					await this.app.workspace.getLeaf().openFile(file as any);
+					console.log(`Opened: ${file.name}`);
+					return;
+				}
 			}
+			
+			console.warn(`Song file matching "${songTitle}" not found`);
 		} catch (error) {
-			console.error(`Failed to open note: ${error}`);
+			console.error(`Failed to open song by title: ${error}`);
 		}
 	}
 
@@ -219,11 +213,6 @@ class MidiSongSelectSettingTab extends PluginSettingTab {
 					console.error('Failed to get MIDI devices:', error);
 				}
 			});
-
-		containerEl.createEl('h2', { text: 'Program to Song Mappings' });
-		containerEl.createEl('p', { text: 'Map MIDI program numbers to note files' });
-
-		// TODO: Add UI for managing song mappings
 	}
 }
 
