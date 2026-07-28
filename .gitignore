@@ -14,3 +14,4 @@ npm-debug.log*
 main.js
 main.js.map
 .obsidian/plugins/obsidian-midi-song-select/
+install.sh

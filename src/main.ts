@@ -1,4 +1,4 @@
-import { App, Plugin, PluginSettingTab, Setting } from 'obsidian';
+import {App, Notice, Plugin, PluginSettingTab, prepareSimpleSearch, Setting, TFile} from 'obsidian';
 
 interface MidiSongSelectSettings {
 	enabled: boolean;
@@ -128,21 +128,54 @@ export default class MidiSongSelectPlugin extends Plugin {
 
 	private async openSongByTitle(songTitle: string) {
 		try {
-			// Search through vault files for a matching song title
-			const files = this.app.vault.getRoot().children || [];
-			
-			for (const file of files) {
-				if (file.name.toLowerCase().includes(songTitle.toLowerCase())) {
-					await this.app.workspace.getLeaf().openFile(file as any);
-					console.log(`Opened: ${file.name}`);
-					return;
-				}
+			const normalizedTitle = songTitle.trim();
+			if (!normalizedTitle) {
+				console.warn('Received an empty song title');
+				new Notice('Received an empty song title');
+				return;
+			}
+
+			const file = this.findSongFileByTitle(normalizedTitle);
+			if (file) {
+				await this.app.workspace.getLeaf().openFile(file);
+				console.log(`Opened: ${file.path}`);
+				return;
 			}
 			
-			console.warn(`Song file matching "${songTitle}" not found`);
+			console.warn(`Song file matching "${normalizedTitle}" not found`);
+			new Notice(`Song file matching "${normalizedTitle}" not found`);
 		} catch (error) {
 			console.error(`Failed to open song by title: ${error}`);
 		}
+	}
+
+	private findSongFileByTitle(songTitle: string): TFile | null {
+		const lowerTitle = songTitle.toLowerCase();
+		const markdownFiles = this.app.vault.getMarkdownFiles();
+
+		const exactBasenameMatch = markdownFiles.find((file) => file.basename.toLowerCase() === lowerTitle);
+		if (exactBasenameMatch) {
+			return exactBasenameMatch;
+		}
+
+		const exactLinkMatch = this.app.metadataCache.getFirstLinkpathDest(songTitle, '');
+		if (exactLinkMatch) {
+			return exactLinkMatch;
+		}
+
+		const search = prepareSimpleSearch(songTitle);
+		let bestMatch: TFile | null = null;
+		let bestScore = Number.NEGATIVE_INFINITY;
+
+		for (const file of markdownFiles) {
+			const result = search(file.basename) ?? search(file.path);
+			if (result && result.score > bestScore) {
+				bestMatch = file;
+				bestScore = result.score;
+			}
+		}
+
+		return bestMatch;
 	}
 
 	async loadSettings() {
@@ -215,4 +248,3 @@ class MidiSongSelectSettingTab extends PluginSettingTab {
 			});
 	}
 }
-
