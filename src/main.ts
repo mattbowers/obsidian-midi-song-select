@@ -1,19 +1,34 @@
-import {App, Notice, Plugin, PluginSettingTab, prepareSimpleSearch, Setting, TFile} from 'obsidian';
+import {App, DropdownComponent, Notice, Plugin, PluginSettingTab, prepareSimpleSearch, Setting, TFile} from 'obsidian';
 
 interface MidiSongSelectSettings {
 	enabled: boolean;
-	midiDeviceId: string;
+	midiInputDeviceId: string;
+	midiOutputDeviceId: string;
 }
 
 const DEFAULT_SETTINGS: MidiSongSelectSettings = {
 	enabled: false,
-	midiDeviceId: ''
+	midiInputDeviceId: '',
+	midiOutputDeviceId: ''
 };
+
+export function encodeSongTitleAsAscii(songTitle: string): number[] {
+	return Array.from(songTitle.trim().toUpperCase(), (character) => {
+		const codePoint = character.charCodeAt(0);
+		return codePoint <= 0x7F ? codePoint : 0x3F;
+	});
+}
+
+export function buildSongTitleSysEx(songTitle: string): Uint8Array {
+	return Uint8Array.from([0xF0, ...encodeSongTitleAsAscii(songTitle), 0xF7]);
+}
 
 export default class MidiSongSelectPlugin extends Plugin {
 	settings: MidiSongSelectSettings;
 	midiAccess: MIDIAccess | null = null;
 	midiInput: MIDIInput | null = null;
+	midiOutput: MIDIOutput | null = null;
+	private suppressedOutgoingFilePath: string | null = null;
 
 	async onload() {
 		await this.loadSettings();
@@ -32,98 +47,148 @@ export default class MidiSongSelectPlugin extends Plugin {
 			callback: () => this.disableMidiInput()
 		});
 
-		// Load MIDI on startup if enabled
+		this.registerEvent(this.app.workspace.on('file-open', (file) => {
+			if (file && file.path === this.suppressedOutgoingFilePath) {
+				this.suppressedOutgoingFilePath = null;
+				return;
+			}
+
+			void this.sendSongTitleForFile(file);
+		}));
+
 		if (this.settings.enabled) {
-			this.enableMidiInput();
+			await this.enableMidiInput();
 		}
 	}
 
 	onunload() {
 		this.disableMidiInput();
+		this.midiOutput = null;
+	}
+
+	private async requestMidiAccess(): Promise<MIDIAccess | null> {
+		if (this.midiAccess) {
+			return this.midiAccess;
+		}
+
+		if (!navigator.requestMIDIAccess) {
+			console.error('Web MIDI API not supported in this browser');
+			return null;
+		}
+
+		try {
+			this.midiAccess = await navigator.requestMIDIAccess({sysex: true});
+			return this.midiAccess;
+		} catch (error) {
+			console.error('Failed to access MIDI devices:', error);
+			return null;
+		}
+	}
+
+	private getMidiInputs(access: MIDIAccess): MIDIInput[] {
+		return Array.from(access.inputs as unknown as Iterable<[string, MIDIInput]>, ([, input]) => input);
+	}
+
+	private getMidiOutputs(access: MIDIAccess): MIDIOutput[] {
+		return Array.from(access.outputs as unknown as Iterable<[string, MIDIOutput]>, ([, output]) => output);
+	}
+
+	async getAvailableMidiInputs(): Promise<MIDIInput[]> {
+		const access = await this.requestMidiAccess();
+		return access ? this.getMidiInputs(access) : [];
+	}
+
+	async getAvailableMidiOutputs(): Promise<MIDIOutput[]> {
+		const access = await this.requestMidiAccess();
+		return access ? this.getMidiOutputs(access) : [];
+	}
+
+	private async getSelectedMidiOutput(): Promise<MIDIOutput | null> {
+		const outputs = await this.getAvailableMidiOutputs();
+		if (outputs.length === 0) {
+			this.midiOutput = null;
+			return null;
+		}
+
+		const selectedOutput = outputs.find((output) => output.id === this.settings.midiOutputDeviceId) ?? outputs[0];
+		if (this.settings.midiOutputDeviceId !== selectedOutput.id) {
+			this.settings.midiOutputDeviceId = selectedOutput.id;
+			await this.saveSettings();
+		}
+
+		this.midiOutput = selectedOutput;
+		return selectedOutput;
 	}
 
 	async enableMidiInput() {
-		try {
-			if (!navigator.requestMIDIAccess) {
-				console.error('Web MIDI API not supported in this browser');
-				return;
-			}
-
-			this.midiAccess = await navigator.requestMIDIAccess({sysex: true});
-			const inputs: MIDIInput[] = [];
-			
-			// MIDIInputMap is iterable
-			for (const input of this.midiAccess.inputs as any) {
-				inputs.push(input[1]);
-			}
-
-			// Get the configured device or the first available input
-			let selectedInput: MIDIInput | undefined;
-			
-			for (const input of inputs) {
-				if (this.settings.midiDeviceId === input.id) {
-					selectedInput = input;
-					break;
-				}
-			}
-
-			// If no configured device found, use first available
-			if (!selectedInput) {
-				if (inputs.length > 0) {
-					selectedInput = inputs[0];
-					this.settings.midiDeviceId = selectedInput.id;
-					await this.saveSettings();
-				}
-			}
-
-			if (selectedInput) {
-				this.midiInput = selectedInput;
-				this.midiInput.onmidimessage = (message: MIDIMessageEvent) => this.handleMidiMessage(message);
-				console.log(`MIDI input enabled: ${selectedInput.name}`);
-			} else {
-				console.error('No MIDI input devices found');
-			}
-		} catch (error) {
-			console.error('Failed to enable MIDI input:', error);
+		const access = await this.requestMidiAccess();
+		if (!access) {
+			return;
 		}
+
+		this.disableMidiInput();
+
+		const inputs = this.getMidiInputs(access);
+		const selectedInput = inputs.find((input) => input.id === this.settings.midiInputDeviceId) ?? inputs[0];
+
+		if (!selectedInput) {
+			console.error('No MIDI input devices found');
+			return;
+		}
+
+		if (this.settings.midiInputDeviceId !== selectedInput.id) {
+			this.settings.midiInputDeviceId = selectedInput.id;
+			await this.saveSettings();
+		}
+
+		this.midiInput = selectedInput;
+		this.midiInput.onmidimessage = (message: MIDIMessageEvent) => this.handleMidiMessage(message);
+		console.log(`MIDI input enabled: ${selectedInput.name}`);
 	}
 
 	disableMidiInput() {
-		if (this.midiInput) {
-			this.midiInput.onmidimessage = null;
-			this.midiInput = null;
-			console.log('MIDI input disabled');
+		if (!this.midiInput) {
+			return;
 		}
+
+		this.midiInput.onmidimessage = null;
+		this.midiInput = null;
+		console.log('MIDI input disabled');
 	}
 
 	private handleMidiMessage(message: MIDIMessageEvent) {
 		const [status] = message.data;
 
-		// System Exclusive (0xF0)
 		if (status === 0xF0) {
 			this.handleSysEx(message.data);
 		}
 	}
 
 	private handleSysEx(data: Uint8Array) {
-		// Parse MIDI sysex for song selection
-		// Format: F0 <song title> F7
-		// Where song title is a variable-length string encoded in the data
-		
 		if (data.length < 3) {
 			return;
 		}
 
-		// Check for sysex start (F0) and end (F7)
 		if (data[0] === 0xF0 && data[data.length - 1] === 0xF7) {
-			// Extract song title from bytes between F0 and F7
-			// Convert bytes to string, skipping the F0 and F7 markers
 			const titleBytes = data.slice(1, data.length - 1);
 			const songTitle = String.fromCharCode(...Array.from(titleBytes));
-			
-			// Find and open the song file by title
-			this.openSongByTitle(songTitle);
+			void this.openSongByTitle(songTitle);
 		}
+	}
+
+	private async sendSongTitleForFile(file: TFile | null) {
+		if (!file) {
+			return;
+		}
+
+		const output = await this.getSelectedMidiOutput();
+		if (!output) {
+			return;
+		}
+
+		const message = buildSongTitleSysEx(file.basename);
+		output.send(Array.from(message));
+		console.log(`Sent song title sysex for: ${file.basename}`);
 	}
 
 	private async openSongByTitle(songTitle: string) {
@@ -137,11 +202,15 @@ export default class MidiSongSelectPlugin extends Plugin {
 
 			const file = this.findSongFileByTitle(normalizedTitle);
 			if (file) {
+				this.suppressedOutgoingFilePath = file.path;
 				await this.app.workspace.getLeaf().openFile(file);
+				if (this.suppressedOutgoingFilePath === file.path) {
+					this.suppressedOutgoingFilePath = null;
+				}
 				console.log(`Opened: ${file.path}`);
 				return;
 			}
-			
+
 			console.warn(`Song file matching "${normalizedTitle}" not found`);
 			new Notice(`Song file matching "${normalizedTitle}" not found`);
 		} catch (error) {
@@ -179,7 +248,11 @@ export default class MidiSongSelectPlugin extends Plugin {
 	}
 
 	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		const loadedSettings = await this.loadData();
+		const migratedInputDeviceId = loadedSettings?.midiInputDeviceId ?? loadedSettings?.midiDeviceId ?? '';
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, loadedSettings, {
+			midiInputDeviceId: migratedInputDeviceId
+		});
 	}
 
 	async saveSettings() {
@@ -202,49 +275,92 @@ class MidiSongSelectSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('Enable MIDI input')
-			.setDesc('Listen for incoming MIDI messages')
-			.addToggle(toggle => toggle
+			.setDesc('Listen for incoming MIDI SysEx song title messages')
+			.addToggle((toggle) => toggle
 				.setValue(this.plugin.settings.enabled)
 				.onChange(async (value) => {
 					this.plugin.settings.enabled = value;
 					await this.plugin.saveSettings();
 					if (value) {
-						this.plugin.enableMidiInput();
+						await this.plugin.enableMidiInput();
 					} else {
 						this.plugin.disableMidiInput();
 					}
 				}));
 
 		new Setting(containerEl)
-			.setName('MIDI Device')
+			.setName('MIDI input device')
 			.setDesc('Select which MIDI input device to listen to')
-			.addDropdown(async (dropdown) => {
-				try {
-					if (navigator.requestMIDIAccess) {
-						const midiAccess = await navigator.requestMIDIAccess();
-						const inputs: MIDIInput[] = [];
-						
-						// MIDIInputMap is iterable
-						for (const input of midiAccess.inputs as any) {
-							inputs.push(input[1]);
+			.addDropdown((dropdown) => {
+				void this.populateDeviceDropdown({
+					dropdown,
+					loadOptions: () => this.plugin.getAvailableMidiInputs(),
+					selectedValue: this.plugin.settings.midiInputDeviceId,
+					emptyLabel: 'No MIDI inputs available',
+					onChange: async (value) => {
+						this.plugin.settings.midiInputDeviceId = value;
+						await this.plugin.saveSettings();
+						if (this.plugin.settings.enabled) {
+							await this.plugin.enableMidiInput();
 						}
-
-						for (const input of inputs) {
-							dropdown.addOption(input.id, input.name || 'Unknown Device');
-						}
-
-						dropdown.setValue(this.plugin.settings.midiDeviceId);
-						dropdown.onChange(async (value) => {
-							this.plugin.settings.midiDeviceId = value;
-							await this.plugin.saveSettings();
-							if (this.plugin.settings.enabled) {
-								this.plugin.enableMidiInput();
-							}
-						});
 					}
-				} catch (error) {
-					console.error('Failed to get MIDI devices:', error);
-				}
+				});
 			});
+
+		new Setting(containerEl)
+			.setName('MIDI output device')
+			.setDesc('Select which MIDI output device receives song title SysEx when a note opens')
+			.addDropdown((dropdown) => {
+				void this.populateDeviceDropdown({
+					dropdown,
+					loadOptions: () => this.plugin.getAvailableMidiOutputs(),
+					selectedValue: this.plugin.settings.midiOutputDeviceId,
+					emptyLabel: 'No MIDI outputs available',
+					onChange: async (value) => {
+						this.plugin.settings.midiOutputDeviceId = value;
+						this.plugin.midiOutput = null;
+						await this.plugin.saveSettings();
+					}
+				});
+			});
+	}
+
+	private async populateDeviceDropdown({
+		dropdown,
+		loadOptions,
+		selectedValue,
+		emptyLabel,
+		onChange
+	}: {
+		dropdown: DropdownComponent;
+		loadOptions: () => Promise<Array<MIDIInput | MIDIOutput>>;
+		selectedValue: string;
+		emptyLabel: string;
+		onChange: (value: string) => Promise<void>;
+	}) {
+		try {
+			const devices = await loadOptions();
+			if (devices.length === 0) {
+				dropdown.addOption('', emptyLabel);
+				dropdown.setDisabled(true);
+				dropdown.setValue('');
+				return;
+			}
+
+			for (const device of devices) {
+				dropdown.addOption(device.id, device.name || 'Unknown Device');
+			}
+
+			const resolvedValue = devices.some((device) => device.id === selectedValue) ? selectedValue : devices[0].id;
+			dropdown.setValue(resolvedValue);
+			dropdown.onChange((value) => {
+				void onChange(value);
+			});
+		} catch (error) {
+			console.error('Failed to get MIDI devices:', error);
+			dropdown.addOption('', emptyLabel);
+			dropdown.setDisabled(true);
+			dropdown.setValue('');
+		}
 	}
 }
