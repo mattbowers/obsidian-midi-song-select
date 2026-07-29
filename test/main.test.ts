@@ -1,6 +1,7 @@
 jest.mock('obsidian', () => ({
 	App: class {},
 	DropdownComponent: class {},
+	MarkdownView: class {},
 	Notice: class {},
 	Plugin: class {},
 	PluginSettingTab: class {},
@@ -38,7 +39,7 @@ describe('song title MIDI encoding', () => {
 });
 
 describe('MIDI output settings', () => {
-	it('defaults MIDI output to enabled when loading settings', async () => {
+	it('defaults MIDI output to disabled when loading settings', async () => {
 		const plugin = createPlugin() as any;
 		plugin.loadData = jest.fn().mockResolvedValue({
 			midiInputEnabled: true,
@@ -50,9 +51,95 @@ describe('MIDI output settings', () => {
 
 		expect(plugin.settings).toEqual({
 			midiInputEnabled: true,
-			midiOutputEnabled: true,
+			midiOutputEnabled: false,
 			midiInputDeviceId: 'input-1',
 			midiOutputDeviceId: 'output-1'
+		});
+	});
+
+	describe('MIDI control changes', () => {
+		it('pages the active note up when CC 14 is received', () => {
+			const plugin = createPlugin() as any;
+			const applyScroll = jest.fn();
+
+			plugin.app = {
+				workspace: {
+					getActiveViewOfType: jest.fn().mockReturnValue({
+						contentEl: {clientHeight: 480},
+						containerEl: {clientHeight: 0},
+						currentMode: {
+							getScroll: jest.fn().mockReturnValue(960),
+							applyScroll
+						}
+					})
+				}
+			};
+
+			plugin.handleMidiMessage({data: Uint8Array.from([0xB0, 14, 127])});
+
+			expect(applyScroll).toHaveBeenCalledWith(480);
+		});
+
+		it('pages the active note down when CC 15 is received', () => {
+			const plugin = createPlugin() as any;
+			const applyScroll = jest.fn();
+
+			plugin.app = {
+				workspace: {
+					getActiveViewOfType: jest.fn().mockReturnValue({
+						contentEl: {clientHeight: 320},
+						containerEl: {clientHeight: 0},
+						currentMode: {
+							getScroll: jest.fn().mockReturnValue(640),
+							applyScroll
+						}
+					})
+				}
+			};
+
+			plugin.handleMidiMessage({data: Uint8Array.from([0xB0, 15, 127])});
+
+			expect(applyScroll).toHaveBeenCalledWith(960);
+		});
+
+		it('pages the active PDF note down when no markdown view is active', () => {
+			const plugin = createPlugin() as any;
+			const scrollContainer = {
+				clientHeight: 300,
+				scrollHeight: 1200,
+				scrollTop: 150,
+				style: {overflowY: 'auto'},
+				querySelectorAll: (): never[] => []
+			};
+			const pdfView = {
+				querySelectorAll: (): typeof scrollContainer[] => [scrollContainer]
+			};
+
+			plugin.app = {
+				workspace: {
+					getActiveViewOfType: jest.fn().mockReturnValue(null),
+					getMostRecentLeaf: jest.fn().mockReturnValue({
+						view: {
+							containerEl: pdfView,
+							getViewType: () => 'pdf'
+						}
+					})
+				}
+			};
+
+			plugin.handleMidiMessage({data: Uint8Array.from([0xB0, 15, 127])});
+
+			expect(scrollContainer.scrollTop).toBe(450);
+		});
+
+		it('ignores zero-value control changes', () => {
+			const plugin = createPlugin() as any;
+			plugin.pageActiveNote = jest.fn();
+
+			plugin.handleMidiMessage({data: Uint8Array.from([0xB0, 14, 0])});
+			plugin.handleMidiMessage({data: Uint8Array.from([0xB0, 15, 0])});
+
+			expect(plugin.pageActiveNote).not.toHaveBeenCalled();
 		});
 	});
 

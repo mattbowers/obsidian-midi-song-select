@@ -1,4 +1,4 @@
-import {App, DropdownComponent, Notice, Plugin, PluginSettingTab, prepareSimpleSearch, Setting, TFile} from 'obsidian';
+import {App, DropdownComponent, MarkdownView, Notice, Plugin, PluginSettingTab, prepareSimpleSearch, Setting, TFile} from 'obsidian';
 
 interface MidiSongSelectSettings {
 	midiInputEnabled: boolean;
@@ -13,6 +13,9 @@ const DEFAULT_SETTINGS: MidiSongSelectSettings = {
 	midiInputDeviceId: '',
 	midiOutputDeviceId: ''
 };
+
+const PAGE_UP_CONTROL_CHANGE = 14;
+const PAGE_DOWN_CONTROL_CHANGE = 15;
 
 export function encodeSongTitleAsAscii(songTitle: string): number[] {
 	return Array.from(songTitle.trim().toUpperCase(), (character) => {
@@ -147,11 +150,92 @@ export default class MidiSongSelectPlugin extends Plugin {
 	}
 
 	private handleMidiMessage(message: MIDIMessageEvent) {
-		const [status] = message.data;
+		const [status, data1, data2 = 0] = message.data;
 
 		if (status === 0xF0) {
 			this.handleSysEx(message.data);
+			return;
 		}
+
+		if ((status & 0xF0) === 0xB0) {
+			this.handleControlChange(data1, data2);
+		}
+	}
+
+	private handleControlChange(controllerNumber: number, value: number) {
+		if (value === 0) {
+			return;
+		}
+
+		if (controllerNumber === PAGE_UP_CONTROL_CHANGE) {
+			this.pageActiveNote('up');
+			return;
+		}
+
+		if (controllerNumber === PAGE_DOWN_CONTROL_CHANGE) {
+			this.pageActiveNote('down');
+		}
+	}
+
+	private pageActiveNote(direction: 'up' | 'down') {
+		const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
+		if (activeView) {
+			const pageHeight = activeView.contentEl.clientHeight || activeView.containerEl.clientHeight;
+			if (!pageHeight) {
+				console.warn(`Cannot page ${direction}: active note height is unavailable`);
+				return;
+			}
+
+			const nextScroll = activeView.currentMode.getScroll() + (direction === 'up' ? -pageHeight : pageHeight);
+			activeView.currentMode.applyScroll(Math.max(0, nextScroll));
+			return;
+		}
+
+		const activeLeaf = this.app.workspace.getMostRecentLeaf();
+		const activeFileView = activeLeaf?.view as {
+			containerEl?: HTMLElement;
+			contentEl?: HTMLElement;
+			getViewType?: () => string;
+		} | null | undefined;
+		const viewType = activeFileView?.getViewType?.();
+		if (viewType !== 'pdf') {
+			console.warn(`Cannot page ${direction}: no active markdown or PDF note`);
+			return;
+		}
+
+		const scrollContainer = this.findScrollableContainer(activeFileView.contentEl ?? activeFileView.containerEl);
+		if (!scrollContainer) {
+			console.warn(`Cannot page ${direction}: active PDF scroll container is unavailable`);
+			return;
+		}
+
+		scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + (direction === 'up' ? -scrollContainer.clientHeight : scrollContainer.clientHeight));
+	}
+
+	private findScrollableContainer(root: HTMLElement | undefined): HTMLElement | null {
+		if (!root) {
+			return null;
+		}
+
+		let fallbackScrollable: HTMLElement | null = null;
+		const candidates = [root, ...Array.from(root.querySelectorAll<HTMLElement>('*'))];
+
+		for (const candidate of candidates) {
+			if (candidate.scrollHeight <= candidate.clientHeight || candidate.clientHeight === 0) {
+				continue;
+			}
+
+			const overflowY = globalThis.getComputedStyle?.(candidate).overflowY ?? candidate.style?.overflowY;
+			if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
+				return candidate;
+			}
+
+			if (!fallbackScrollable || (candidate.scrollHeight - candidate.clientHeight) > (fallbackScrollable.scrollHeight - fallbackScrollable.clientHeight)) {
+				fallbackScrollable = candidate;
+			}
+		}
+
+		return fallbackScrollable;
 	}
 
 	private handleSysEx(data: Uint8Array) {
