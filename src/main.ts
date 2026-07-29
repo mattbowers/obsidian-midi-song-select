@@ -1,13 +1,15 @@
 import {App, DropdownComponent, Notice, Plugin, PluginSettingTab, prepareSimpleSearch, Setting, TFile} from 'obsidian';
 
 interface MidiSongSelectSettings {
-	enabled: boolean;
+	midiInputEnabled: boolean;
+	midiOutputEnabled: boolean;
 	midiInputDeviceId: string;
 	midiOutputDeviceId: string;
 }
 
 const DEFAULT_SETTINGS: MidiSongSelectSettings = {
-	enabled: false,
+	midiInputEnabled: false,
+	midiOutputEnabled: false,
 	midiInputDeviceId: '',
 	midiOutputDeviceId: ''
 };
@@ -35,18 +37,6 @@ export default class MidiSongSelectPlugin extends Plugin {
 
 		this.addSettingTab(new MidiSongSelectSettingTab(this.app, this));
 
-		this.addCommand({
-			id: 'midi-song-select-enable',
-			name: 'Enable MIDI Song Select',
-			callback: () => this.enableMidiInput()
-		});
-
-		this.addCommand({
-			id: 'midi-song-select-disable',
-			name: 'Disable MIDI Song Select',
-			callback: () => this.disableMidiInput()
-		});
-
 		this.registerEvent(this.app.workspace.on('file-open', (file) => {
 			if (file && file.path === this.suppressedOutgoingFilePath) {
 				this.suppressedOutgoingFilePath = null;
@@ -56,7 +46,7 @@ export default class MidiSongSelectPlugin extends Plugin {
 			void this.sendSongTitleForFile(file);
 		}));
 
-		if (this.settings.enabled) {
+		if (this.settings.midiInputEnabled) {
 			await this.enableMidiInput();
 		}
 	}
@@ -181,6 +171,11 @@ export default class MidiSongSelectPlugin extends Plugin {
 			return;
 		}
 
+		if (!this.settings.midiOutputEnabled) {
+			this.midiOutput = null;
+			return;
+		}
+
 		const output = await this.getSelectedMidiOutput();
 		if (!output) {
 			return;
@@ -249,10 +244,7 @@ export default class MidiSongSelectPlugin extends Plugin {
 
 	async loadSettings() {
 		const loadedSettings = await this.loadData();
-		const migratedInputDeviceId = loadedSettings?.midiInputDeviceId ?? loadedSettings?.midiDeviceId ?? '';
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, loadedSettings, {
-			midiInputDeviceId: migratedInputDeviceId
-		});
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, loadedSettings);
 	}
 
 	async saveSettings() {
@@ -277,9 +269,9 @@ class MidiSongSelectSettingTab extends PluginSettingTab {
 			.setName('Enable MIDI input')
 			.setDesc('Listen for incoming MIDI SysEx song title messages')
 			.addToggle((toggle) => toggle
-				.setValue(this.plugin.settings.enabled)
+				.setValue(this.plugin.settings.midiInputEnabled)
 				.onChange(async (value) => {
-					this.plugin.settings.enabled = value;
+					this.plugin.settings.midiInputEnabled = value;
 					await this.plugin.saveSettings();
 					if (value) {
 						await this.plugin.enableMidiInput();
@@ -300,12 +292,25 @@ class MidiSongSelectSettingTab extends PluginSettingTab {
 					onChange: async (value) => {
 						this.plugin.settings.midiInputDeviceId = value;
 						await this.plugin.saveSettings();
-						if (this.plugin.settings.enabled) {
+						if (this.plugin.settings.midiInputEnabled) {
 							await this.plugin.enableMidiInput();
 						}
 					}
 				});
 			});
+
+		new Setting(containerEl)
+			.setName('Enable MIDI output')
+			.setDesc('Send MIDI SysEx song title messages when a note opens')
+			.addToggle((toggle) => toggle
+				.setValue(this.plugin.settings.midiOutputEnabled)
+				.onChange(async (value) => {
+					this.plugin.settings.midiOutputEnabled = value;
+					if (!value) {
+						this.plugin.midiOutput = null;
+					}
+					await this.plugin.saveSettings();
+				}));
 
 		new Setting(containerEl)
 			.setName('MIDI output device')
