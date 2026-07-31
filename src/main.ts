@@ -64,7 +64,7 @@ export default class MidiSongSelectPlugin extends Plugin {
 
 		this.registerEvent(this.app.workspace.on('file-open', (file) => {
 			if (file && file.path === this.suppressedOutgoingFilePath) {
-				this.suppressedOutgoingFilePath = null;
+				void this.handleOpenedSongFile(file);
 				return;
 			}
 
@@ -200,37 +200,47 @@ export default class MidiSongSelectPlugin extends Plugin {
 	}
 
 	private async pageActiveNote(direction: 'up' | 'down') {
+		const pdfViewer = await this.getActivePdfJsViewer();
+		if (pdfViewer) {
+			const currentPage = pdfViewer.currentPageNumber;
+			const pageCount = pdfViewer.pagesCount;
+			const pageDelta = direction === 'up' ? -2 : 2;
+			const targetPage = Math.min(pageCount, Math.max(1, currentPage + pageDelta));
+			this.setPdfPage(pdfViewer, targetPage);
+			return;
+		}
+
+		console.warn('Unable to page PDF note: no compatible PDF navigation API found');
+	}
+
+	private setPdfPage(pdfViewer: PdfJsViewer, pageNumber: number) {
+		const targetPage = Math.min(pdfViewer.pagesCount, Math.max(1, pageNumber));
+
+		if (targetPage === pdfViewer.currentPageNumber) {
+			return;
+		}
+
+		pdfViewer.currentPageNumber = targetPage;
+	}
+
+	private async getActivePdfJsViewer(): Promise<PdfJsViewer | null> {
 		const activeLeaf = this.app.workspace.activeLeaf;
 		if (!activeLeaf) {
-			return;
+			return null;
 		}
 
 		await activeLeaf.loadIfDeferred();
 
 		const activeView = activeLeaf.view as unknown as InternalPdfViewLike;
 		if (activeView instanceof MarkdownView) {
-			return;
+			return null;
 		}
 
 		if (activeView.getViewType() !== 'pdf') {
-			return;
+			return null;
 		}
 
-		const pdfViewer = await this.getPdfJsViewerFromView(activeView);
-		if (pdfViewer) {
-			const currentPage = pdfViewer.currentPageNumber;
-			const pageCount = pdfViewer.pagesCount;
-			const pageDelta = direction === 'up' ? -2 : 2;
-			const targetPage = Math.min(pageCount, Math.max(1, currentPage + pageDelta));
-			if (targetPage === currentPage) {
-				return;
-			}
-
-			pdfViewer.currentPageNumber = targetPage;
-			return;
-		}
-
-		console.warn('Unable to page PDF note: no compatible PDF navigation API found');
+		return await this.getPdfJsViewerFromView(activeView);
 	}
 
 	private async getPdfJsViewerFromView(view: InternalPdfViewLike): Promise<PdfJsViewer | null> {
@@ -313,6 +323,37 @@ export default class MidiSongSelectPlugin extends Plugin {
 		} catch (error) {
 			console.error(`Failed to open song by title: ${error}`);
 		}
+	}
+
+	private async handleOpenedSongFile(file: TFile) {
+		try {
+			if (file.extension === 'pdf') {
+				const pdfViewer = await this.waitForPdfViewerReady();
+				if (pdfViewer) {
+					this.setPdfPage(pdfViewer, 1);
+				}
+			}
+		} finally {
+			if (this.suppressedOutgoingFilePath === file.path) {
+				this.suppressedOutgoingFilePath = null;
+			}
+		}
+	}
+
+	private async waitForPdfViewerReady(): Promise<PdfJsViewer | null> {
+		const maxAttempts = 100;
+		const delayMs = 50;
+
+		for (let attempt = 0; attempt < maxAttempts; attempt++) {
+			const pdfViewer = await this.getActivePdfJsViewer();
+			if (pdfViewer && pdfViewer.pagesCount > 0) {
+				return pdfViewer;
+			}
+			await new Promise((resolve) => setTimeout(resolve, delayMs));
+		}
+
+		console.warn('PDF viewer did not load within timeout');
+		return null;
 	}
 
 	private findSongFileByTitle(songTitle: string): TFile | null {
