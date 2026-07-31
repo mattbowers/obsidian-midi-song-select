@@ -317,15 +317,18 @@ export default class MidiSongSelectPlugin extends Plugin {
 
 	private findSongFileByTitle(songTitle: string): TFile | null {
 		const lowerTitle = songTitle.toLowerCase();
-		const markdownFiles = this.app.vault.getMarkdownFiles();
+		const songFiles = this.app.vault.getFiles().filter((file) => {
+			const extension = file.extension.toLowerCase();
+			return extension === 'md' || extension === 'pdf';
+		});
 
-		const exactBasenameMatch = markdownFiles.find((file) => file.basename.toLowerCase() === lowerTitle);
+		const exactBasenameMatch = songFiles.find((file) => file.basename.toLowerCase() === lowerTitle);
 		if (exactBasenameMatch) {
 			return exactBasenameMatch;
 		}
 
 		const exactLinkMatch = this.app.metadataCache.getFirstLinkpathDest(songTitle, '');
-		if (exactLinkMatch) {
+		if (exactLinkMatch && (exactLinkMatch.extension === 'md' || exactLinkMatch.extension === 'pdf')) {
 			return exactLinkMatch;
 		}
 
@@ -333,7 +336,7 @@ export default class MidiSongSelectPlugin extends Plugin {
 		let bestMatch: TFile | null = null;
 		let bestScore = Number.NEGATIVE_INFINITY;
 
-		for (const file of markdownFiles) {
+		for (const file of songFiles) {
 			const result = search(file.basename) ?? search(file.path);
 			if (result && result.score > bestScore) {
 				bestMatch = file;
