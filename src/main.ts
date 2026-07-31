@@ -17,6 +17,28 @@ const DEFAULT_SETTINGS: MidiSongSelectSettings = {
 const PAGE_UP_CONTROL_CHANGE = 14;
 const PAGE_DOWN_CONTROL_CHANGE = 15;
 
+interface PdfJsViewer {
+	currentPageNumber: number;
+	pagesCount: number;
+}
+
+interface InternalPdfViewLike {
+	getViewType(): string;
+	viewer?: PDFViewerComponentLike;
+	[key: string]: unknown;
+}
+
+interface PDFViewerChildLike {
+	pdfViewer?: {
+		pdfViewer?: PdfJsViewer;
+	};
+}
+
+interface PDFViewerComponentLike {
+	child?: PDFViewerChildLike;
+	then?: (callback: (child: PDFViewerChildLike) => void) => unknown;
+}
+
 export function encodeSongTitleAsAscii(songTitle: string): number[] {
 	return Array.from(songTitle.trim().toUpperCase(), (character) => {
 		const codePoint = character.charCodeAt(0);
@@ -168,74 +190,67 @@ export default class MidiSongSelectPlugin extends Plugin {
 		}
 
 		if (controllerNumber === PAGE_UP_CONTROL_CHANGE) {
-			this.pageActiveNote('up');
+			void this.pageActiveNote('up');
 			return;
 		}
 
 		if (controllerNumber === PAGE_DOWN_CONTROL_CHANGE) {
-			this.pageActiveNote('down');
+			void this.pageActiveNote('down');
 		}
 	}
 
-	private pageActiveNote(direction: 'up' | 'down') {
-		const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
-		if (activeView) {
-			const pageHeight = activeView.contentEl.clientHeight || activeView.containerEl.clientHeight;
-			if (!pageHeight) {
-				console.warn(`Cannot page ${direction}: active note height is unavailable`);
+	private async pageActiveNote(direction: 'up' | 'down') {
+		const activeLeaf = this.app.workspace.activeLeaf;
+		if (!activeLeaf) {
+			return;
+		}
+
+		await activeLeaf.loadIfDeferred();
+
+		const activeView = activeLeaf.view as unknown as InternalPdfViewLike;
+		if (activeView instanceof MarkdownView) {
+			return;
+		}
+
+		if (activeView.getViewType() !== 'pdf') {
+			return;
+		}
+
+		const pdfViewer = await this.getPdfJsViewerFromView(activeView);
+		if (pdfViewer) {
+			const currentPage = pdfViewer.currentPageNumber;
+			const pageCount = pdfViewer.pagesCount;
+			const pageDelta = direction === 'up' ? -2 : 2;
+			const targetPage = Math.min(pageCount, Math.max(1, currentPage + pageDelta));
+			if (targetPage === currentPage) {
 				return;
 			}
 
-			const nextScroll = activeView.currentMode.getScroll() + (direction === 'up' ? -pageHeight : pageHeight);
-			activeView.currentMode.applyScroll(Math.max(0, nextScroll));
+			pdfViewer.currentPageNumber = targetPage;
 			return;
 		}
 
-		const activeLeaf = this.app.workspace.getMostRecentLeaf();
-		const activeFileView = activeLeaf?.view as {
-			containerEl?: HTMLElement;
-			contentEl?: HTMLElement;
-			getViewType?: () => string;
-		} | null | undefined;
-		const viewType = activeFileView?.getViewType?.();
-		if (viewType !== 'pdf') {
-			console.warn(`Cannot page ${direction}: no active markdown or PDF note`);
-			return;
-		}
-
-		const scrollContainer = this.findScrollableContainer(activeFileView.contentEl ?? activeFileView.containerEl);
-		if (!scrollContainer) {
-			console.warn(`Cannot page ${direction}: active PDF scroll container is unavailable`);
-			return;
-		}
-
-		scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + (direction === 'up' ? -scrollContainer.clientHeight : scrollContainer.clientHeight));
+		console.warn('Unable to page PDF note: no compatible PDF navigation API found');
 	}
 
-	private findScrollableContainer(root: HTMLElement | undefined): HTMLElement | null {
-		if (!root) {
+	private async getPdfJsViewerFromView(view: InternalPdfViewLike): Promise<PdfJsViewer | null> {
+		// PDF++ accesses Obsidian's PDF.js viewer as:
+		// view.viewer.child?.pdfViewer?.pdfViewer
+		const directViewer = view.viewer?.child?.pdfViewer?.pdfViewer;
+		if (directViewer) {
+			return directViewer;
+		}
+
+		const viewerComponent = view.viewer;
+		if (!viewerComponent?.then) {
 			return null;
 		}
 
-		let fallbackScrollable: HTMLElement | null = null;
-		const candidates = [root, ...Array.from(root.querySelectorAll<HTMLElement>('*'))];
-
-		for (const candidate of candidates) {
-			if (candidate.scrollHeight <= candidate.clientHeight || candidate.clientHeight === 0) {
-				continue;
-			}
-
-			const overflowY = globalThis.getComputedStyle?.(candidate).overflowY ?? candidate.style?.overflowY;
-			if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
-				return candidate;
-			}
-
-			if (!fallbackScrollable || (candidate.scrollHeight - candidate.clientHeight) > (fallbackScrollable.scrollHeight - fallbackScrollable.clientHeight)) {
-				fallbackScrollable = candidate;
-			}
-		}
-
-		return fallbackScrollable;
+		return await new Promise<PdfJsViewer | null>((resolve) => {
+			viewerComponent.then!((child) => {
+				resolve(child?.pdfViewer?.pdfViewer ?? null);
+			});
+		});
 	}
 
 	private handleSysEx(data: Uint8Array) {
