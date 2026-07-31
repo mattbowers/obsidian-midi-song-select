@@ -297,9 +297,12 @@ export default class MidiSongSelectPlugin extends Plugin {
 			const file = this.findSongFileByTitle(normalizedTitle);
 			if (file) {
 				this.suppressedOutgoingFilePath = file.path;
-				await this.app.workspace.getLeaf().openFile(file);
-				if (this.suppressedOutgoingFilePath === file.path) {
-					this.suppressedOutgoingFilePath = null;
+				try {
+					await this.app.workspace.getLeaf().openFile(file);
+				} finally {
+					if (this.suppressedOutgoingFilePath === file.path) {
+						this.suppressedOutgoingFilePath = null;
+					}
 				}
 				console.log(`Opened: ${file.path}`);
 				return;
