@@ -16,6 +16,7 @@ const DEFAULT_SETTINGS: MidiSongSelectSettings = {
 
 const PAGE_UP_CONTROL_CHANGE = 14;
 const PAGE_DOWN_CONTROL_CHANGE = 15;
+const NON_COMMERCIAL_MANUFACTURER_ID = 0x7D;
 
 interface PdfJsViewer {
 	currentPageNumber: number;
@@ -264,12 +265,16 @@ export default class MidiSongSelectPlugin extends Plugin {
 	}
 
 	private handleSysEx(data: Uint8Array) {
-		if (data.length < 3) {
+		if (data.length < 4) {
 			return;
 		}
 
 		if (data[0] === 0xF0 && data[data.length - 1] === 0xF7) {
-			const titleBytes = data.slice(1, data.length - 1);
+			if (data[1] !== NON_COMMERCIAL_MANUFACTURER_ID) {
+				return;
+			}
+
+			const titleBytes = data.slice(2, data.length - 1);
 			const songTitle = String.fromCharCode(...Array.from(titleBytes));
 			void this.openSongByTitle(songTitle);
 		}
